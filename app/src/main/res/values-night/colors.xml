@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="controle_nao_selecionado">#FF2B2B2B</color>
+    <color name="controle_texto_nao_selecionado">#FFF5F5F5</color>
+</resources>

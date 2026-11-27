@@ -31,7 +31,7 @@ O ícone do app usa um **floco de neve branco sobre fundo azul**, combinando com
 | **Client ID** | Gerado aleatoriamente (`MqttClient.generateClientId()`) |
 | **Clean Session** | `true` |
 | **Reconexão automática** | `true` |
-| **Tópico de saída** (app → ESP) | `fe6464c65c674037a8fea7aa34150954/hard` |
+| **Tópicos de saída** (app → ESP) | `fe6464c65c674037a8fea7aa341509541/hard_1` e `.../hard_2` |
 | **Tópico de entrada** (ESP → app) | `fe6464c65c674037a8fea7aa34150954/app` |
 
 ### Protocolo de mensagens (comandos aceitos pelo firmware)
@@ -40,7 +40,7 @@ O ESP8266 possui uma tabela `commands[]` que mapeia cada string recebida a um ha
 
 | Comando (app → ESP) | Handler | Ação |
 |---|---|---|
-| `ValidaPlacaOnline` | `handleValidaPlacaOnline` | **Handshake**: confirma que a placa está online (enviado ao conectar) |
+| `ValidaPlacaOnline` | `handleValidaPlacaOnline` | **Handshake**: confirma que a placa está online e retorna o estado atual |
 | `ar-on` | `handleLigaAr` | Liga o ar-condicionado |
 | `ar-off` | `handleDesligaAr` | Desliga o ar-condicionado |
 | `temp-18` … `temp-27` | `handleTemp18` … `handleTemp27` | Define a temperatura (faixa 18–27 °C) |
@@ -67,12 +67,28 @@ App abre ──▶ "Status: Desconectado"
    │
    ▼
 Conecta no broker ──▶ "Aguardando resposta da placa..."
-   │                  (publica "ValidaPlacaOnline" no tópico .../hard)
+   │                  (publica "ValidaPlacaOnline" no tópico selecionado)
    ▼
-ESP responde no tópico .../app ──▶ "Placa online ✓"
+ESP responde no tópico .../app ──▶ "ESTADO|hard_2|ligado|22|ar|auto"
+   │                              (app atualiza os controles)
+   └───────────────────────────▶ "Placa conectada ✓"
    │
    └─ (sem resposta em 5s) ──▶ "Placa offline (sem resposta)"
 ```
+
+O payload de estado tem o formato
+`ESTADO|id_da_placa|energia|temperatura|modo|velocidade`. O identificador é
+`hard_1` ou `hard_2`; o app só aceita o estado e as confirmações que correspondem
+ao local selecionado. Energia pode ser `ligado` ou `desligado`; modo, `ar` ou
+`ventilador`; velocidade, `1`, `2`, `3` ou `auto`. A placa mantém esse estado em
+memória enquanto estiver ligada. Após reiniciar, informa os padrões inicializados
+no firmware: desligada, 22 °C, modo ar e velocidade automática.
+
+No firmware, configure `placaId` como `hard_1` ou `hard_2` para cada placa. Ajuste
+também a constante `topic_subscriber` para terminar em `/hard_1` ou `/hard_2`,
+mantendo os dois valores iguais. O identificador da placa é incluído no estado e
+nas confirmações enviadas ao app. O identificador MQTT do ESP também é derivado
+dele, permitindo que as duas placas permaneçam conectadas ao broker ao mesmo tempo.
 
 ### Estados possíveis
 
@@ -80,7 +96,7 @@ ESP responde no tópico .../app ──▶ "Placa online ✓"
 |---|---|
 | `Status: Desconectado` | App recém-aberto ou sem conexão com o broker |
 | `Aguardando resposta da placa...` | Broker conectado, handshake enviado, aguardando retorno |
-| `Placa online ✓` | A placa respondeu no tópico `.../app` |
+| `Placa online ✓` | A placa selecionada respondeu com seu identificador no tópico `.../app` |
 | `Placa offline (sem resposta)` | Timeout de 5s atingido sem resposta da placa |
 | `Status: Conexão Perdida` | Conexão MQTT caiu (estado é resetado para revalidar) |
 
@@ -88,21 +104,11 @@ ESP responde no tópico .../app ──▶ "Placa online ✓"
 
 - `TIMEOUT_VALIDACAO_MS = 5000` — tempo máximo aguardando a resposta
 - `Handler` + `postDelayed` na thread de UI para o timeout
-- `onPlacaRespondeu()` é chamado por **qualquer** mensagem recebida no tópico `.../app` (cancela o timeout e marca online)
+- A resposta `ESTADO|id_da_placa|...` atualiza a tela e marca a placa online somente se o identificador corresponder ao local selecionado; confirmações de comandos de outras placas são ignoradas
 - Ao perder a conexão, `placaValidada = false` e o timeout é cancelado
 
-### Requisito do firmware ⚠️
-
-Para o handshake funcionar, o handler `handleValidaPlacaOnline` **precisa publicar uma resposta** no tópico do app:
-
-```cpp
-void handleValidaPlacaOnline() {
-  // publica qualquer string de confirmacao no topico do app
-  mqttClient.publish("fe6464c65c674037a8fea7aa34150954/app", "placa-ok");
-}
-```
-
-Se o firmware não publicar nada, o app sempre mostrará "Placa offline" mesmo com a placa funcionando.
+O app valida o formato e os valores do estado antes de atualizar a tela. Respostas
+de estado inválidas são registradas no log e não confirmam o handshake.
 
 ---
 
@@ -119,15 +125,12 @@ Layout estilo **controle remoto**, em `ScrollView` (funciona em qualquer tamanho
 │      [ − ]       [ + ]      │  ← ajuste 18–27 °C
 │   [ VENTILADOR ]  [ AR ]    │  ← modos
 │   [ 1 ] [ 2 ] [ 3 ] [AUTO]  │  ← velocidade
-│  ╔═══════════════════════╗  │
-│  ║   ⏻  LIGAR / DESLIGAR ║  │  ← botão de destaque
-│  ╚═══════════════════════╝  │
-│   [ Desliga LED da placa ]  │
+│  [ ⏻ LIGAR ] [ ⏻ DESLIGAR ]│
 └─────────────────────────────┘
 ```
 
 **Comportamento:**
-- Botão **Power** alterna `ar-on`/`ar-off` e muda de cor (verde ligado / vermelho desligado)
+- Os botões **LIGAR** e **DESLIGAR** ficam sempre visíveis e enviam `ar-on` e `ar-off`, respectivamente
 - **+/−** ajustam a temperatura dentro de 18–27 e publicam `temp-XX`
 - **Modo** e **Velocidade** destacam em azul a opção ativa
 - Todo controle publica MQTT de verdade (a UI reflete o que foi enviado)
@@ -172,6 +175,7 @@ app/src/main/
 ### ✅ Já implementado
 
 - [x] Validação da placa com timeout de 5s (handshake `ValidaPlacaOnline` → resposta no tópico `.../app`)
+- [x] Sincronização do estado configurado na placa ao conectar (energia, temperatura, modo e velocidade)
 - [x] Conexão/publicação MQTT fora da thread de UI
 - [x] Reconexão automática ao broker
 

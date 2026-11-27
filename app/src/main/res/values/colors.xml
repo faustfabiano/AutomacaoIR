@@ -5,6 +5,9 @@
     <color name="azul_acento">#FF0288D1</color>
     <color name="verde_on">#FF2E7D32</color>
     <color name="vermelho_off">#FFC62828</color>
-    <color name="selecionado">#FF0288D1</color>
+    <color name="controle_nao_selecionado">#FFE0E0E0</color>
+    <color name="controle_texto_nao_selecionado">#FF212121</color>
+    <color name="selecionado">#FF1565C0</color>
+    <color name="controle_texto_selecionado">#FFFFFFFF</color>
     <color name="splash_background">#FF0288D1</color>
 </resources>

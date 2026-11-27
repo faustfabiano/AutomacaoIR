@@ -4,7 +4,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.splashscreen.SplashScreen;
 
-import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -58,12 +58,11 @@ public class MainActivity extends AppCompatActivity {
 
     // Views
     private TextView tvTemp;
-    private Button btnPower, btnTempUp, btnTempDown;
+    private Button btnPowerOn, btnPowerOff, btnTempUp, btnTempDown;
     private Button btnModeVentilador, btnModeAr;
     private Button btnFan1, btnFan2, btnFan3, btnFanAuto;
-    private Button btnDesligaLed;
     private Spinner spinnerLocal;
-    private String currentTopicPublish = topic_publish_1;
+    private volatile String currentTopicPublish = topic_publish_1;
     private Button btnTentarNovamente;
 
     // Todos os controles que dependem da placa estar online
@@ -78,7 +77,8 @@ public class MainActivity extends AppCompatActivity {
 
         statusTextView = findViewById(R.id.statusTextView);
         tvTemp = findViewById(R.id.tvTemp);
-        btnPower = findViewById(R.id.btnPower);
+        btnPowerOn = findViewById(R.id.btnPowerOn);
+        btnPowerOff = findViewById(R.id.btnPowerOff);
         btnTempUp = findViewById(R.id.btnTempUp);
         btnTempDown = findViewById(R.id.btnTempDown);
         btnModeVentilador = findViewById(R.id.btnModeVentilador);
@@ -87,15 +87,13 @@ public class MainActivity extends AppCompatActivity {
         btnFan2 = findViewById(R.id.btnFan2);
         btnFan3 = findViewById(R.id.btnFan3);
         btnFanAuto = findViewById(R.id.btnFanAuto);
-        btnDesligaLed = findViewById(R.id.btnDesligaLed);
         btnTentarNovamente = findViewById(R.id.btnTentarNovamente);
         spinnerLocal = findViewById(R.id.spinner_local);
 
         controles = new Button[]{
-                btnPower, btnTempUp, btnTempDown,
+                btnPowerOn, btnPowerOff, btnTempUp, btnTempDown,
                 btnModeVentilador, btnModeAr,
-                btnFan1, btnFan2, btnFan3, btnFanAuto,
-                btnDesligaLed
+                btnFan1, btnFan2, btnFan3, btnFanAuto
         };
 
         // Status inicial: SEMPRE desconectado e controles bloqueados
@@ -104,18 +102,24 @@ public class MainActivity extends AppCompatActivity {
         atualizarHabilitacaoControles();
 
         atualizarTemp();
-        atualizarBotaoPower();
         atualizarDestaqueModo();
         atualizarDestaqueVelocidade();
         configurarSpinnerLocal();
 
         // Power -> ar-on | ar-off
-        btnPower.setOnClickListener(new View.OnClickListener() {
+        btnPowerOn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                ligado = !ligado;
-                publishMessage(currentTopicPublish, ligado ? "ar-on" : "ar-off");
-                atualizarBotaoPower();
+                ligado = true;
+                publishMessage(currentTopicPublish, "ar-on");
+            }
+        });
+
+        btnPowerOff.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ligado = false;
+                publishMessage(currentTopicPublish, "ar-off");
             }
         });
 
@@ -179,14 +183,6 @@ public class MainActivity extends AppCompatActivity {
             public void onClick(View v) { definirVelocidade("auto"); }
         });
 
-        // LED da placa -> desliga_led
-        btnDesligaLed.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                publishMessage(currentTopicPublish, "desliga_led");
-            }
-        });
-
         // Retry manual: reenvia o handshake sem precisar reabrir o app
         btnTentarNovamente.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -222,6 +218,87 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private boolean processarEstadoPlaca(String payload) {
+        String[] campos = payload.split("\\|", -1);
+        if (campos.length == 0 || !"ESTADO".equals(campos[0])) {
+            return false;
+        }
+        if (campos.length != 6) {
+            Log.e("MQTT", "Resposta de estado invalida: quantidade de campos incorreta");
+            return true;
+        }
+        final String idPlaca = placaSelecionada();
+        if (!idPlaca.equals(campos[1])) {
+            Log.d("MQTT", "Resposta ignorada: selecionado " + idPlaca
+                    + ", mas respondeu " + campos[1]);
+            return true;
+        }
+
+        final boolean novoEstadoLigado;
+        final int novaTemperatura;
+        final String novoModo = campos[4];
+        final String novaVelocidade = campos[5];
+        if ("ligado".equals(campos[2])) {
+            novoEstadoLigado = true;
+        } else if ("desligado".equals(campos[2])) {
+            novoEstadoLigado = false;
+        } else {
+            Log.e("MQTT", "Resposta de estado invalida: estado de energia desconhecido");
+            return true;
+        }
+
+        try {
+            novaTemperatura = Integer.parseInt(campos[3]);
+        } catch (NumberFormatException e) {
+            Log.e("MQTT", "Resposta de estado invalida: temperatura incorreta", e);
+            return true;
+        }
+        if (novaTemperatura < TEMP_MIN || novaTemperatura > TEMP_MAX
+                || !("ar".equals(novoModo) || "ventilador".equals(novoModo))
+                || !("1".equals(novaVelocidade) || "2".equals(novaVelocidade)
+                || "3".equals(novaVelocidade) || "auto".equals(novaVelocidade))) {
+            Log.e("MQTT", "Resposta de estado invalida: valor fora dos formatos suportados");
+            return true;
+        }
+
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (!idPlaca.equals(placaSelecionada())) {
+                    return;
+                }
+                ligado = novoEstadoLigado;
+                temperatura = novaTemperatura;
+                modo = novoModo;
+                velocidade = novaVelocidade;
+                atualizarTemp();
+                atualizarDestaqueModo();
+                atualizarDestaqueVelocidade();
+                onPlacaRespondeu();
+                Toast.makeText(MainActivity.this, R.string.status_placa_conectada,
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        return true;
+    }
+
+    private String placaSelecionada() {
+        return currentTopicPublish.equals(topic_publish_1) ? "hard_1" : "hard_2";
+    }
+
+    private void processarConfirmacaoPlaca(String payload) {
+        String[] campos = payload.split("\\|", 2);
+        if (campos.length != 2) {
+            Log.d("MQTT", "Resposta sem identificador de placa ignorada");
+            return;
+        }
+        if (!placaSelecionada().equals(campos[0])) {
+            Log.d("MQTT", "Resposta ignorada de outra placa: " + campos[0]);
+            return;
+        }
+        disparaMensagem(campos[1]);
+    }
+
     // ===== HABILITACAO / DESABILITACAO DOS CONTROLES =====
 
     // Unico ponto que liga/desliga os botoes conforme a placa
@@ -242,16 +319,6 @@ public class MainActivity extends AppCompatActivity {
         tvTemp.setText(temperatura + "\u00B0C");
     }
 
-    private void atualizarBotaoPower() {
-        if (ligado) {
-            btnPower.setText(R.string.power_off);
-            btnPower.setBackgroundColor(ContextCompat.getColor(this, R.color.verde_on));
-        } else {
-            btnPower.setText(R.string.power_on);
-            btnPower.setBackgroundColor(ContextCompat.getColor(this, R.color.vermelho_off));
-        }
-    }
-
     private void atualizarDestaqueModo() {
         destacar(btnModeVentilador, modo.equals("ventilador"));
         destacar(btnModeAr, modo.equals("ar"));
@@ -265,9 +332,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void destacar(Button b, boolean ativo) {
-        b.setBackgroundColor(ativo
-                ? ContextCompat.getColor(this, R.color.selecionado)
-                : Color.parseColor("#E0E0E0"));
+        b.setBackgroundTintList(ColorStateList.valueOf(ContextCompat.getColor(this,
+                ativo ? R.color.selecionado : R.color.controle_nao_selecionado)));
+        b.setTextColor(ContextCompat.getColor(this,
+                ativo ? R.color.controle_texto_selecionado
+                        : R.color.controle_texto_nao_selecionado));
     }
 
     // ===== HANDSHAKE DE VALIDACAO DA PLACA =====
@@ -358,8 +427,9 @@ public class MainActivity extends AppCompatActivity {
                         public void messageArrived(String topic, MqttMessage message) {
                             String payload = new String(message.getPayload());
                             Log.d("MQTT", "Recebido de " + topic + ": " + payload);
-                            onPlacaRespondeu();
-                            disparaMensagem(payload);
+                            if (!processarEstadoPlaca(payload)) {
+                                processarConfirmacaoPlaca(payload);
+                            }
                         }
 
                         @Override
